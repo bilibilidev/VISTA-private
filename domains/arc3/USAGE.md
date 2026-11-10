@@ -97,8 +97,8 @@ domains/arc3/rrsi.json
 backend:              dsh
 model:                deepseek-flash
 effort:               max
-max_steps:            500
-timeout:              1800
+max_steps:            0        # 0 = 不限制动作数，跑到 WIN 或超时
+timeout:              7200     # 每局 2 小时，是唯一的墙钟保护
 max_invalid_retries:  10
 evolve_ids:           6 games
 heldout_ids:          6 games
@@ -367,6 +367,47 @@ runs/arc3/
 ```
 
 `runs/` 已被 `.gitignore` 忽略。
+
+### 6.1 断点续跑
+
+中断后不要新建目录、不要加 `--force`，直接重跑同一条命令即可。三层恢复：
+
+| 层级 | 行为 | 依据 |
+|---|---|---|
+| 单局游戏 | 从 `action_log.jsonl` 回放后继续，不重开 | `domains/arc3/adapter.py` 的 `_unfinished_run` + VISTA `--resume-from` |
+| 单个 trial | 已有官方 scorecard 结果的 trial 直接复用 | `_scorable_run` / `evaluate` |
+| 整轮 round | 已提交候选复用 `prep.json`，已测量候选复用 `eval.json` | `rrsi/loop.py` |
+| 整个 run | 已结算的 round 跳过，未结算的继续 | `rrsi/driver.py` |
+
+推荐用包装脚本，它会加载 `.env` 并自动跳过已完成的 baseline：
+
+```bash
+scripts/rrsi_arc3.sh run        # 续跑：没有 baseline 就先做，然后跑完未结算的轮次
+scripts/rrsi_arc3.sh status     # 看 frontier / history
+scripts/rrsi_arc3.sh stop       # 当前轮结束后停止（写 runs/arc3/STOP）
+scripts/rrsi_arc3.sh clear-stop # 解除停止
+```
+
+`baseline` 默认在 `runs/arc3/frontier.json` 已存在时跳过；确实要重做才加 `--force`：
+
+```bash
+scripts/rrsi_arc3.sh baseline --force
+```
+
+单局续跑的判断逻辑：
+
+1. 如果 trial 目录里有**带官方 scorecard 结果**的 run，直接复用；
+2. 否则找最新的、`action_log.jsonl` 非空的 run，调用 VISTA `--resume-from`；
+3. VISTA 在本地回放该日志、校验最终帧 SHA-256，一致才继续；
+4. 同一 checkpoint 连续失败两次后，自动改为重开新局，避免死循环。
+
+续跑记录写在 `runs/arc3/jobs/<job>/<task>/trial_XX/resume.json`。
+
+注意：
+
+- 续跑仍受每局 `timeout`（当前 7200 秒）限制，计时从本次进程启动重新开始；
+- 若中断发生在 `402` 或网络故障，先确认 ARC 与 DeepSeek 都可达再续跑；
+- 不要删除 `runs/arc3/jobs/`，否则单局续跑无从恢复。
 
 ---
 

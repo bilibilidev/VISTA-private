@@ -242,14 +242,47 @@ class Arc3Domain(Domain):
             return None
         return max(candidates, key=lambda p: p.stat().st_mtime_ns)
 
-    def _finished(self, trial_dir: Path) -> Path | None:
-        run = self._run_dir(trial_dir)
-        if run is None:
-            return None
-        manifest = _json(run / "manifest.json", {})
-        return run if isinstance(manifest, dict) and manifest.get("finished_at") else None
+    def _scorable_run(self, trial_dir: Path) -> Path | None:
+        """Newest run that has an official scorecard result.
 
-    def _command(self, task_id: str, trial_dir: Path, max_steps: int) -> list[str]:
+        A run that crashed after `finished_at` (network/API/quota failure) has a
+        manifest but no scorecard summary; it must not be reused as a trial.
+        """
+        candidates = [p for p in trial_dir.glob("run_*") if p.is_dir()]
+        for run in sorted(candidates, key=lambda p: p.stat().st_mtime_ns, reverse=True):
+            manifest = _json(run / "manifest.json", {})
+            if isinstance(manifest, dict) and _scorecard_run(manifest):
+                return run
+        return None
+
+    def _finished(self, trial_dir: Path) -> Path | None:
+        return self._scorable_run(trial_dir)
+
+    def _unfinished_run(self, trial_dir: Path) -> Path | None:
+        """Newest run that recorded actions but has no official result.
+
+        Such a run was interrupted (network, quota, Ctrl-C, machine sleep). It
+        is a valid resume point because VISTA can replay its action log locally
+        and continue from the same game state.
+        """
+        candidates = [p for p in trial_dir.glob("run_*") if p.is_dir()]
+        for run in sorted(candidates, key=lambda p: p.stat().st_mtime_ns, reverse=True):
+            manifest = _json(run / "manifest.json", {})
+            if isinstance(manifest, dict) and _scorecard_run(manifest):
+                continue
+            log = run / "private" / "action_log.jsonl"
+            if log.is_file() and log.stat().st_size > 0:
+                return run
+        return None
+
+    def _command(
+        self,
+        task_id: str,
+        trial_dir: Path,
+        max_steps: int,
+        *,
+        resume_from: Path | None = None,
+    ) -> list[str]:
         command = [
             sys.executable,
             "-m",
@@ -277,6 +310,8 @@ class Arc3Domain(Domain):
             command.extend(["--provider", "deepseek"])
         elif self.backend == "dsh":
             command.extend(["--model", self.model])
+            if resume_from is not None:
+                command.extend(["--resume-from", str(resume_from)])
         return command
 
     def _run_trial(
@@ -292,7 +327,47 @@ class Arc3Domain(Domain):
         finished = self._finished(trial_dir)
         if finished is not None:
             return finished
-        command = self._command(task_id, trial_dir, max_steps or self.max_steps)
+        resume_from = self._unfinished_run(trial_dir)
+        if resume_from is not None and self.backend != "dsh":
+            # Only the DSH harness implements --resume-from today.
+            resume_from = None
+        resume_state = _json(trial_dir / "resume.json", {})
+        attempts = (
+            int(resume_state.get("attempts", 0))
+            if isinstance(resume_state, dict)
+            else 0
+        )
+        if resume_from is not None and attempts >= 2:
+            # Two failed resumes: the action log is not replayable. Start a
+            # fresh game instead of looping on the same broken checkpoint.
+            print(
+                f"[arc3] {task_id}: resume failed twice; starting a fresh run",
+                flush=True,
+            )
+            resume_from = None
+        if resume_from is not None:
+            (trial_dir / "resume.json").write_text(
+                json.dumps(
+                    {
+                        "resumed_from": str(resume_from),
+                        "at": time.strftime("%FT%T"),
+                        "attempts": attempts + 1,
+                    },
+                    indent=1,
+                ),
+                encoding="utf-8",
+            )
+            print(
+                f"[arc3] {task_id}: resuming from {resume_from.name} "
+                f"(replaying its action log, not restarting)",
+                flush=True,
+            )
+        command = self._command(
+            task_id,
+            trial_dir,
+            max_steps or self.max_steps,
+            resume_from=resume_from,
+        )
         environment = os.environ.copy()
         environment["PYTHONPATH"] = str(Path(root) / "src") + (
             os.pathsep + environment["PYTHONPATH"]
@@ -360,7 +435,9 @@ class Arc3Domain(Domain):
             task_levels = 0
             task_level_count = 0
             for trial in range(k):
-                run_dir = self._run_dir(self._trial_dir(runs_dir, job, task_id, trial))
+                run_dir = self._scorable_run(
+                    self._trial_dir(runs_dir, job, task_id, trial)
+                )
                 manifest = _json(run_dir / "manifest.json", {}) if run_dir else {}
                 run = _scorecard_run(manifest) if isinstance(manifest, dict) else {}
                 if not run:
@@ -404,7 +481,7 @@ class Arc3Domain(Domain):
         }
 
     def load_trial(self, runs_dir: Path, job: str, task_id: str, trial: int):
-        run_dir = self._run_dir(self._trial_dir(runs_dir, job, task_id, trial))
+        run_dir = self._scorable_run(self._trial_dir(runs_dir, job, task_id, trial))
         if run_dir is None:
             return None
         manifest = _json(run_dir / "manifest.json", {})

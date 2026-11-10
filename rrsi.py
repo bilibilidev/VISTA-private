@@ -72,7 +72,10 @@ def main():
                               "n_prune", "eval_parallel") else float
         ap.add_argument("--" + name.replace("_", "-"), dest=name, type=typ, default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("baseline").add_argument("--job", default="base")
+    p = sub.add_parser("baseline")
+    p.add_argument("--job", default="base")
+    p.add_argument("--force", action="store_true",
+                   help="redo the baseline even if frontier.json already exists")
     sub.add_parser("calibrate").add_argument("--jobs", default="base")
     p = sub.add_parser("round")
     p.add_argument("--t", type=int, required=True)
@@ -98,8 +101,13 @@ def main():
     run = Run(domain, cfg, ROOT, Path(args.runs))
 
     if args.cmd == "baseline":
-        run.baseline(args.job)
-        run.calibrate([args.job])
+        if run.frontier_path.exists() and not args.force:
+            print(f"[rrsi:{domain.name}] baseline already exists "
+                  f"({run.frontier_path}); skipping. Use --force to redo.",
+                  flush=True)
+        else:
+            run.baseline(args.job)
+            run.calibrate([args.job])
     elif args.cmd == "calibrate":
         run.calibrate([j.strip() for j in args.jobs.split(",") if j.strip()])
     elif args.cmd == "round":
