@@ -41,6 +41,9 @@ babyvision = [
   # The official answer extraction uses the `regex` engine's recursive groups.
   "regex>=2024.11",
 ]
+rrsi = [
+  "anthropic>=0.40",
+]
 dev = [
   "ruff==0.16.3",
 ]
