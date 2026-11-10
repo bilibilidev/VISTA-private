@@ -4,6 +4,9 @@ This branch vendors the RRSI core into VISTA and adds the ARC-AGI-3 `Domain`
 adapter. It is an integration branch: no experiments are started by this
 directory, and it is not merged into `main`.
 
+See [USAGE.md](USAGE.md) for the paper-to-code map, branch switching, host vs
+VSCode devcontainer instructions, and the commands for later runs.
+
 ## Layout
 
 ```text
