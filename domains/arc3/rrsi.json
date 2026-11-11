@@ -20,6 +20,7 @@
   "n_fail_traces": 3,
   "n_success_traces": 1,
   "eval_parallel": 2,
+  "parallel_games": 3,
   "proposer_model": "deepseek-flash",
   "analyst_model": "deepseek-flash",
   "critic_model": "deepseek-flash",

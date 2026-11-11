@@ -99,6 +99,7 @@ model:                deepseek-flash
 effort:               max
 max_steps:            0        # 0 = 不限制动作数，跑到 WIN 或超时
 timeout:              7200     # 每局 2 小时，是唯一的墙钟保护
+parallel_games:       3        # 每个候选内同时跑几个游戏（DSH only）
 max_invalid_retries:  10
 evolve_ids:           6 games
 heldout_ids:          6 games

@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -162,6 +163,7 @@ class Arc3Domain(Domain):
         self.evolve = list(CFG.get("evolve_ids", []))
         self.heldout = list(CFG.get("heldout_ids", []))
         self.smoke_games = list(CFG.get("smoke_ids", ["cd82"]))
+        self.parallel_games = int(CFG.get("parallel_games", 1))
         self.critic_patterns = [
             (
                 rf"(?<![\w-]){re.escape(game)}(?![\w-])",
@@ -409,16 +411,26 @@ class Arc3Domain(Domain):
         k: int,
         log_prefix: str = "",
     ) -> None:
-        for task_id in ids:
-            for trial in range(k):
-                trial_dir = self._trial_dir(runs_dir, job, task_id, trial)
-                if self._finished(trial_dir) is not None:
-                    continue
-                print(
-                    f"[arc3] {log_prefix or job}: {task_id} trial {trial + 1}/{k}",
-                    flush=True,
-                )
-                self._run_trial(Path(root), trial_dir, task_id)
+        tasks = [(task_id, trial) for task_id in ids for trial in range(k)]
+        workers = self.parallel_games if self.backend == "dsh" else 1
+        workers = max(1, min(workers, len(tasks)))
+
+        def one(task_id: str, trial: int) -> None:
+            trial_dir = self._trial_dir(runs_dir, job, task_id, trial)
+            if self._finished(trial_dir) is not None:
+                return
+            print(
+                f"[arc3] {log_prefix or job}: {task_id} trial {trial + 1}/{k}",
+                flush=True,
+            )
+            self._run_trial(Path(root), trial_dir, task_id)
+
+        if workers > 1:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                list(executor.map(lambda item: one(*item), tasks))
+        else:
+            for task_id, trial in tasks:
+                one(task_id, trial)
 
     def score(
         self, runs_dir: Path, job: str, ids: list[str], k: int
